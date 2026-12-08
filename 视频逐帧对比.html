@@ -1,0 +1,1326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>视频多窗口逐帧对比工具</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #14161a;
+    color: #e6e6e6;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  #grid {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 6px;
+    min-height: 0;
+  }
+  .slot {
+    position: relative;
+    background: #000;
+    border: 1px solid #2a2e35;
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 0;
+    user-select: none;
+  }
+  .slot.can-pan { cursor: grab; }
+  .slot.can-pan.panning { cursor: grabbing; }
+  .slot video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    transform-origin: 0 0;
+    pointer-events: none;
+    background: #000;
+  }
+  .slot .drop-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: #6b7280;
+    cursor: pointer;
+    text-align: center;
+    padding: 16px;
+    transition: color .15s, background .15s;
+  }
+  .slot .drop-hint:hover { color: #9aa0a8; }
+  .slot .drop-hint .tip { font-size: 12px; color: #555b66; }
+  .slot .drop-hint .sub { font-size: 13px; min-height: 1em; }
+  .slot .drop-hint.warn { color: #ffb4b4; }
+  .slot .drop-hint.warn .tip { display: none; }
+  .slot.dragover { border-color: #4a9eff; }
+  .slot.dragover .drop-hint { color: #4a9eff; background: rgba(74,158,255,.06); }
+  .slot .drop-hint .icon { font-size: 40px; }
+  .slot.loaded .drop-hint { display: none; }
+  .slot video { display: none; }
+  .slot.loaded video { display: block; }
+
+  .slot .label {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    padding: 6px 8px 18px;
+    background: linear-gradient(rgba(0,0,0,.78), rgba(0,0,0,0));
+    font-size: 12px;
+    color: #cfcfcf;
+    display: none;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .slot.loaded .label { display: flex; }
+  .slot .label-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+  .slot .label .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .slot .label .meta { font-size: 11px; color: #8b93a0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .slot .label .btns { display: flex; gap: 4px; pointer-events: auto; flex: none; }
+  .slot .label .mute,
+  .slot .label .clear {
+    pointer-events: auto;
+    cursor: pointer;
+    color: #888;
+    background: none; border: none; font-size: 14px;
+    padding: 2px 6px;
+  }
+  .slot .label .mute:hover { color: #4a9eff; }
+  .slot .label .mute.on { color: #4a9eff; }
+  .slot .label .clear:hover { color: #ff6b6b; }
+
+  .slot .zoom-tag {
+    position: absolute;
+    bottom: 6px; right: 8px;
+    font-size: 11px;
+    color: #9aa0a8;
+    background: rgba(0,0,0,.6);
+    padding: 2px 6px;
+    border-radius: 4px;
+    display: none;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .slot.loaded.zoomed .zoom-tag { display: block; }
+
+  #controls {
+    background: #1c1f25;
+    border-top: 1px solid #2a2e35;
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  #controls button {
+    background: #2a2e35;
+    color: #e6e6e6;
+    border: 1px solid #3a3f48;
+    border-radius: 6px;
+    padding: 8px 14px;
+    cursor: pointer;
+    font-size: 14px;
+    transition: background .15s;
+  }
+  #controls button:hover { background: #353a44; }
+  #controls button:active { background: #4a9eff; color: #fff; }
+  #controls button:disabled { opacity: .4; cursor: not-allowed; }
+  #controls button.primary { background: #4a9eff; border-color: #4a9eff; color:#fff; }
+  #controls button.primary:hover { background: #3a8ae5; }
+
+  #seek {
+    flex: 1;
+    min-width: 200px;
+    accent-color: #4a9eff;
+  }
+  .time {
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+    color: #9aa0a8;
+    min-width: 210px;
+    text-align: center;
+  }
+  .fps-box, .speed-box {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 13px; color: #9aa0a8;
+  }
+  .fps-box input {
+    width: 72px;
+    background: #14161a; color: #e6e6e6;
+    border: 1px solid #3a3f48; border-radius: 4px;
+    padding: 4px 6px; text-align: center;
+  }
+  .speed-box select {
+    background: #14161a; color: #e6e6e6;
+    border: 1px solid #3a3f48; border-radius: 4px;
+    padding: 5px 6px; font-size: 13px;
+  }
+  .hint {
+    width: 100%;
+    font-size: 12px;
+    color: #6b7280;
+    margin-top: 2px;
+  }
+  .hint kbd {
+    background: #2a2e35; border: 1px solid #3a3f48; border-radius: 3px;
+    padding: 1px 5px; font-size: 11px; color: #cfcfcf;
+  }
+</style>
+</head>
+<body>
+
+<div id="grid"></div>
+
+<div id="controls">
+  <button type="button" id="playBtn" class="primary">▶ 播放</button>
+  <button type="button" id="prevBtn" title="上一帧">◀ 帧</button>
+  <button type="button" id="nextBtn" title="下一帧">帧 ▶</button>
+  <button type="button" id="masterMuteBtn" title="有任意一路开着声音就全部静音，否则全部开声">🔊 全部开声</button>
+  <div class="speed-box">
+    窗口:
+    <select id="countSel" title="2 为左右并排">
+      <option value="2">2</option>
+      <option value="4" selected>4</option>
+      <option value="6">6</option>
+      <option value="8">8</option>
+    </select>
+  </div>
+  <div class="speed-box">
+    速度:
+    <select id="speedSel">
+      <option value="0.25">0.25x</option>
+      <option value="0.5">0.5x</option>
+      <option value="1" selected>1x</option>
+    </select>
+  </div>
+  <button type="button" id="oneBtn" title="按第一路视频，让一个视频像素对齐一个屏幕像素，画面居中">1:1</button>
+  <button type="button" id="shotBtn" title="把各窗口当前可见画面按视频像素拼成一张图">📸 截图</button>
+  <input type="range" id="seek" min="0" max="0" value="0" step="any">
+  <div class="time" id="timeLabel">0.000s / 0.000s · 帧 0</div>
+  <div class="fps-box" title="自动检测编号更靠前的窗口。改过之后，这次打开页面不再自动覆盖。">
+    FPS:
+    <input type="number" id="fpsInput" value="30" min="1" max="240" step="0.001">
+  </div>
+  <div class="hint">
+    快捷键：<kbd>空格</kbd> 播放/暂停 · <kbd>←</kbd>/<kbd>→</kbd> 逐帧（会暂停） · <kbd>↑</kbd>/<kbd>↓</kbd> 跳 10 帧 · <kbd>Home</kbd>/<kbd>End</kbd> 开头/结尾 · <kbd>M</kbd> 总声音 · <kbd>S</kbd> 截图 · <kbd>R</kbd> 适应窗口 · <kbd>1</kbd> 像素 1:1。滚轮缩放，放大后可拖动，双击恢复。窗口 2 为左右并排。
+  </div>
+</div>
+
+<script>
+// v1.5  共享时钟 + 帧序号步进。播放时以一路为时钟，偏差过大再把其它路拉回。
+const grid = document.getElementById('grid');
+const playBtn = document.getElementById('playBtn');
+const prevBtn = document.getElementById('prevBtn');
+const nextBtn = document.getElementById('nextBtn');
+const masterMuteBtn = document.getElementById('masterMuteBtn');
+const shotBtn = document.getElementById('shotBtn');
+const oneBtn = document.getElementById('oneBtn');
+const speedSel = document.getElementById('speedSel');
+const countSel = document.getElementById('countSel');
+const seek = document.getElementById('seek');
+const timeLabel = document.getElementById('timeLabel');
+const fpsInput = document.getElementById('fpsInput');
+
+const NAMED_FPS = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 120, 144, 240];
+const MAX_SCALE = 32;
+
+const slots = [];
+let mediaStamp = 1;
+let playing = false;
+let starting = false;
+let playToken = 0;
+let fps = 30;
+let fpsManual = false;
+let fpsLocked = false;
+let fpsSourceIndex = Infinity;
+let currentRate = 1;
+let clockTime = 0;
+let frameIndex = 0;
+let scrubbing = false;
+let scrubTimer = 0;
+let settingSeek = false;
+let exporting = false;
+let seekSerial = 0;
+let stepQueue = 0;
+let stepEpoch = 0;
+let stepPromise = null;
+let rafId = 0;
+
+let viewScale = 1;
+let viewPanX = 0;
+let viewPanY = 0;
+let isPanning = false;
+let panStartX = 0, panStartY = 0, panOX = 0, panOY = 0, panningSlot = null;
+
+function clamp(n, a, b) { return Math.min(b, Math.max(a, n)); }
+function formatSec(t) { return (Number.isFinite(t) ? Math.max(0, t) : 0).toFixed(3); }
+function formatFps(v) {
+  const r = Math.round(v);
+  if (Math.abs(v - r) < 0.001) return String(r);
+  return String(Math.round(v * 1000) / 1000);
+}
+function median(arr) {
+  const b = arr.slice().sort((a, c) => a - c);
+  const m = b.length >> 1;
+  return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2;
+}
+function isVideoFile(file) {
+  if (!file) return false;
+  if ((file.type || '').startsWith('video/')) return true;
+  return /\.(mp4|m4v|webm|mov|mkv|ogv|ogg|avi|qt)$/i.test(file.name || '');
+}
+
+function loadedSlots() { return slots.filter(s => s.loaded); }
+function readySlots() {
+  return slots.filter(s => s.loaded && s.ready && Number.isFinite(s.video.duration) && s.video.duration > 0 && s.video.videoWidth);
+}
+function duration() {
+  const all = readySlots().map(s => s.video.duration);
+  return all.length ? Math.min(...all) : 0;
+}
+function masterSlot() {
+  const rs = readySlots().filter(s => s.aligned);
+  if (!rs.length) return null;
+  if (playing) {
+    const live = rs.find(s => !s.video.paused && !s.video.ended);
+    if (live) return live;
+  }
+  return rs[0];
+}
+function maxFrame() {
+  const d = duration();
+  if (!(d > 0) || !(fps > 0)) return 0;
+  return Math.max(0, Math.ceil(d * fps - 1e-4) - 1);
+}
+function frameOf(t) {
+  if (!(t > 0) || !(fps > 0)) return 0;
+  return clamp(Math.floor(t * fps + 1e-4), 0, maxFrame());
+}
+function seekTimeForFrame(n) {
+  const d = duration();
+  let t = n <= 0 ? 0 : (n + 0.5) / fps;
+  if (d > 0) t = Math.min(Math.max(0, t), Math.max(0, d - 0.0005));
+  return t;
+}
+function clampTime(video, t) {
+  let x = Math.max(0, Number.isFinite(t) ? t : 0);
+  const d = video.duration;
+  if (Number.isFinite(d) && d > 0) x = Math.min(x, Math.max(0, d - 0.0005));
+  return x;
+}
+function captureClock() {
+  const m = masterSlot();
+  if (!m) return;
+  const t = m.video.currentTime;
+  if (!Number.isFinite(t)) return;
+  const d = duration();
+  clockTime = d > 0 ? Math.min(Math.max(0, t), d) : Math.max(0, t);
+  frameIndex = frameOf(clockTime);
+}
+
+function gridShape(n) {
+  if (n <= 2) return { cols: Math.max(1, n), rows: 1 };
+  const cols = Math.ceil(n / 2);
+  return { cols, rows: Math.ceil(n / cols) };
+}
+function applyGridLayout() {
+  const { cols, rows } = gridShape(slots.length);
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  grid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+}
+
+function updateUI() {
+  const can = readySlots().length > 0;
+  playBtn.disabled = !can;
+  prevBtn.disabled = !can;
+  nextBtn.disabled = !can;
+  seek.disabled = !can;
+  shotBtn.disabled = !can || exporting;
+  oneBtn.disabled = !can;
+
+  const d = duration();
+  const stepStr = String(fps > 0 ? 1 / fps : 0.01);
+  settingSeek = true;
+  try {
+    if (seek.max !== String(d || 0)) seek.max = String(d || 0);
+    if (seek.step !== stepStr) seek.step = stepStr;
+    if (can && document.activeElement !== seek && !scrubbing) {
+      const pos = playing ? clockTime : frameIndex / fps;
+      const clampedPos = Math.min(Math.max(0, pos), d || 0);
+      if (Math.abs((parseFloat(seek.value) || 0) - clampedPos) > 0.0005) seek.value = String(clampedPos);
+    }
+  } finally {
+    settingSeek = false;
+  }
+  const showT = !can ? 0 : ((scrubbing || playing) ? clockTime : frameIndex / fps);
+  const frameShown = !can ? 0 : (scrubbing ? frameOf(clockTime) : frameIndex);
+  timeLabel.textContent = can
+    ? `${formatSec(showT)}s / ${formatSec(d)}s · 帧 ${frameShown}`
+    : '0.000s / 0.000s · 帧 0';
+}
+function setPlaying(p) {
+  playing = p;
+  playBtn.textContent = p ? '⏸ 暂停' : '▶ 播放';
+}
+function halt() {
+  setPlaying(false);
+  starting = false;
+  playToken++;
+  if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  for (const s of slots) {
+    try { if (!s.video.paused) s.video.pause(); } catch (e) {}
+  }
+}
+function afterSlotsChanged() {
+  if (!slots.some(s => s.loaded)) {
+    halt();
+    clockTime = 0;
+    frameIndex = 0;
+    fpsLocked = false;
+    fpsSourceIndex = Infinity;
+  }
+  refreshMasterMuteLabel();
+  updateUI();
+}
+
+function cancelFps(s) {
+  s.fpsStop = true;
+  if (s.fpsHandle != null && typeof s.video.cancelVideoFrameCallback === 'function') {
+    try { s.video.cancelVideoFrameCallback(s.fpsHandle); } catch (e) {}
+  }
+  s.fpsHandle = null;
+}
+function resetMedia(s) {
+  s.stamp = ++mediaStamp;
+  s.ignoreError = true;
+  cancelFps(s);
+  if (s.url) URL.revokeObjectURL(s.url);
+  s.url = null;
+  s.loaded = false;
+  s.ready = false;
+  s.aligned = false;
+  s.detectedFps = null;
+  s.playBlocked = false;
+  try { s.video.pause(); } catch (e) {}
+  s.video.removeAttribute('src');
+  try { s.video.load(); } catch (e) {}
+  // 空地址触发的 error 往往晚于这一行；先挡住，等这一拍过后再接受真正的解码失败
+  setTimeout(() => { s.ignoreError = false; }, 0);
+}
+function clearSlotFace(s) {
+  s.el.classList.remove('loaded', 'zoomed', 'panning', 'can-pan');
+  s.nameEl.textContent = '';
+  s.nameEl.title = '';
+  s.metaEl.textContent = '';
+  s.hint.classList.remove('warn');
+  const sub = s.hint.querySelector('.sub');
+  if (sub) sub.textContent = '';
+}
+function clearSlot(i, opts = {}) {
+  const s = slots[i];
+  if (!s) return;
+  resetMedia(s);
+  clearSlotFace(s);
+  if (opts.keepClock) {
+    refreshMasterMuteLabel();
+    updateUI();
+  } else {
+    afterSlotsChanged();
+  }
+}
+function failSlot(s, message) {
+  if (s.failing) return;
+  s.failing = true;
+  resetMedia(s);
+  clearSlotFace(s);
+  s.hint.classList.add('warn');
+  const sub = s.hint.querySelector('.sub');
+  if (sub) sub.textContent = message;
+  s.failing = false;
+  afterSlotsChanged();
+}
+function warnNotVideo(s) {
+  if (!s || s.loaded) return;
+  s.hint.classList.add('warn');
+  const sub = s.hint.querySelector('.sub');
+  if (sub) sub.textContent = '请换一个视频文件';
+}
+function updateMeta(s) {
+  if (!s.loaded) { s.metaEl.textContent = ''; return; }
+  const v = s.video;
+  if (!s.ready || !v.videoWidth) { s.metaEl.textContent = '读取中…'; return; }
+  const parts = [`${v.videoWidth}×${v.videoHeight}`];
+  if (s.detectedFps) parts.push(formatFps(s.detectedFps) + ' fps');
+  if (Number.isFinite(v.duration)) parts.push(v.duration.toFixed(2) + 's');
+  s.metaEl.textContent = parts.join(' · ');
+}
+
+function createSlot(i) {
+  const el = document.createElement('div');
+  el.className = 'slot';
+  el.innerHTML = `
+    <div class="label">
+      <div class="label-text">
+        <span class="name"></span>
+        <span class="meta"></span>
+      </div>
+      <div class="btns">
+        <button type="button" class="mute" title="开关这一路的声音">🔇</button>
+        <button type="button" class="clear" title="移除">✕</button>
+      </div>
+    </div>
+    <video playsinline muted preload="auto"></video>
+    <div class="zoom-tag">1.00x</div>
+    <div class="drop-hint">
+      <div class="icon">📁</div>
+      <div>窗口 ${i + 1}<br>拖入视频，或点击选择</div>
+      <div class="tip">多个文件会按顺序填进后面的空窗口</div>
+      <div class="sub"></div>
+    </div>
+  `;
+  grid.appendChild(el);
+  const video = el.querySelector('video');
+  const state = {
+    el, video,
+    nameEl: el.querySelector('.name'),
+    metaEl: el.querySelector('.meta'),
+    clearBtn: el.querySelector('.clear'),
+    muteBtn: el.querySelector('.mute'),
+    zoomTag: el.querySelector('.zoom-tag'),
+    hint: el.querySelector('.drop-hint'),
+    url: null,
+    loaded: false,
+    ready: false,
+    aligned: false,
+    muted: true,
+    stamp: 0,
+    detectedFps: null,
+    fpsStop: false,
+    fpsHandle: null,
+    lastFix: 0,
+    playBlocked: false,
+    failing: false,
+    ignoreError: false
+  };
+  slots.push(state);
+
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'video/*,.mp4,.m4v,.webm,.mov,.mkv,.ogv,.ogg';
+  fileInput.multiple = true;
+  fileInput.style.display = 'none';
+  el.appendChild(fileInput);
+  state.hint.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', e => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    if (files.length) loadMany(i, files);
+  });
+  el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('dragover'); });
+  el.addEventListener('dragleave', () => el.classList.remove('dragover'));
+  el.addEventListener('drop', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    el.classList.remove('dragover');
+    if (e.dataTransfer && e.dataTransfer.files) loadMany(i, e.dataTransfer.files);
+  });
+  state.clearBtn.addEventListener('click', e => { e.stopPropagation(); clearSlot(i); });
+  state.muteBtn.addEventListener('click', e => { e.stopPropagation(); toggleSlotMute(i); });
+
+  video.addEventListener('loadedmetadata', () => {
+    if (!state.loaded) return;
+    if (video.videoWidth) state.ready = true;
+    updateMeta(state);
+    updateUI();
+  });
+  video.addEventListener('durationchange', () => {
+    if (!state.loaded) return;
+    updateMeta(state);
+    updateUI();
+  });
+  video.addEventListener('error', () => {
+    if (state.ignoreError || !state.loaded || !state.url) return;
+    const src = video.currentSrc || video.src;
+    if (src !== state.url) return;
+    if (!video.error) return;
+    failSlot(state, '浏览器解不了这个视频');
+  });
+  video.addEventListener('ended', () => {
+    if (!playing) return;
+    const d = duration();
+    const own = video.duration;
+    // 最短的那条走到自己的结尾，就让所有窗口一起停
+    if (d > 0 && Number.isFinite(own) && own <= d + 0.04) finishPlayback();
+  });
+  video.addEventListener('play', () => {
+    if (!state.fpsStop && state.ready && state.fpsHandle == null) detectFps(state);
+  });
+  video.addEventListener('timeupdate', () => {
+    if (!playing) return;
+    const m = masterSlot();
+    if (!m || m.video !== video) return;
+    clockTime = video.currentTime;
+    frameIndex = frameOf(clockTime);
+    updateUI();
+  });
+  return state;
+}
+
+function loadMany(start, fileList) {
+  const vids = [...fileList].filter(isVideoFile);
+  if (!vids.length) { warnNotVideo(slots[start]); return; }
+  const targets = [];
+  for (let n = 1; n < slots.length && targets.length < vids.length - 1; n++) {
+    const j = (start + n) % slots.length;
+    if (!slots[j].loaded) targets.push(j);
+  }
+  loadVideo(start, vids[0]);
+  for (let k = 0; k < targets.length; k++) loadVideo(targets[k], vids[k + 1]);
+}
+function loadVideo(i, file) {
+  if (!isVideoFile(file)) { warnNotVideo(slots[i]); return; }
+  const s = slots[i];
+  const resume = playing;
+  clearSlot(i, { keepClock: true });
+  if (!slots.some(x => x.loaded)) halt();
+  const stamp = ++mediaStamp;
+  s.stamp = stamp;
+  s.url = URL.createObjectURL(file);
+  s.loaded = true;
+  s.ready = false;
+  s.aligned = false;
+  s.detectedFps = null;
+  s.el.classList.add('loaded');
+  s.hint.classList.remove('warn');
+  const sub = s.hint.querySelector('.sub');
+  if (sub) sub.textContent = '';
+  s.nameEl.textContent = file.name;
+  s.nameEl.title = file.name;
+  s.metaEl.textContent = '读取中…';
+  s.video.playbackRate = currentRate;
+  applyMute(i);
+  applyView();
+  s.video.src = s.url;
+  updateUI();
+
+  s.video.addEventListener('loadeddata', () => {
+    if (s.stamp !== stamp || !s.loaded) return;
+    s.ready = true;
+    updateMeta(s);
+    detectFps(s);
+    seekOne(s.video, clampTime(s.video, clockTime)).then(async () => {
+      if (s.stamp !== stamp || !s.loaded) return;
+      s.aligned = true;
+      const hitEnd = clampClockToDuration();
+      const d = duration();
+      const canResume = !hitEnd && (resume || playing) && !(d > 0 && clockTime >= d - 0.5 / fps);
+      if (canResume) {
+        s.playBlocked = false;
+        try { await s.video.play(); } catch (e) { s.playBlocked = true; }
+        if (!s.video.paused && !s.video.ended) {
+          setPlaying(true);
+          startLoop();
+        }
+      }
+      refreshMasterMuteLabel();
+      updateUI();
+    });
+  }, { once: true });
+}
+function clampClockToDuration() {
+  const d = duration();
+  if (!(d > 0) || clockTime < d - 0.0005) return false;
+  frameIndex = maxFrame();
+  clockTime = seekTimeForFrame(frameIndex);
+  if (playing) finishPlayback();
+  else seekAll(clockTime);
+  return true;
+}
+function destroySlot(s) {
+  resetMedia(s);
+  s.el.remove();
+}
+function setSlotCount(count) {
+  count = clamp(count | 0, 1, 8);
+  while (slots.length < count) createSlot(slots.length);
+  while (slots.length > count) destroySlot(slots.pop());
+  if (!slots.some(s => s.loaded)) {
+    halt();
+    clockTime = 0;
+    frameIndex = 0;
+    fpsLocked = false;
+    fpsSourceIndex = Infinity;
+  } else if (!readySlots().length) {
+    halt();
+  }
+  applyGridLayout();
+  resetView();
+  refreshMasterMuteLabel();
+  updateUI();
+}
+
+// ---- 寻址：只保留最后一次 ----
+function seekOne(video, t) {
+  t = clampTime(video, t);
+  if (!video.seeking && Math.abs((video.currentTime || 0) - t) < 0.0008) return Promise.resolve();
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      video.removeEventListener('seeked', finish);
+      clearTimeout(timer);
+      resolve();
+    };
+    video.addEventListener('seeked', finish);
+    const timer = setTimeout(finish, 700);
+    try { video.currentTime = t; }
+    catch (e) { finish(); }
+  });
+}
+function seekAll(t) {
+  const serial = ++seekSerial;
+  const jobs = readySlots().map(s => seekOne(s.video, clampTime(s.video, t)));
+  return Promise.all(jobs).then(() => serial === seekSerial);
+}
+function settleSeeks() {
+  const pending = readySlots().filter(s => s.video.seeking);
+  if (!pending.length) return Promise.resolve();
+  return Promise.all(pending.map(s => new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      s.video.removeEventListener('seeked', finish);
+      clearTimeout(timer);
+      resolve();
+    };
+    s.video.addEventListener('seeked', finish);
+    const timer = setTimeout(finish, 500);
+  })));
+}
+
+// ---- 播放 / 逐帧 ----
+function alignOthers(t) {
+  const m = masterSlot();
+  const tol = Math.max(0.5 / fps, 0.015);
+  for (const s of readySlots()) {
+    if (m && s === m) continue;
+    if (Math.abs(s.video.currentTime - t) > tol) seekOne(s.video, clampTime(s.video, t));
+  }
+}
+function stopPlayback() {
+  if (playing) captureClock();
+  halt();
+  alignOthers(clockTime);
+  updateUI();
+}
+function finishPlayback() {
+  if (!playing) return;
+  const d = duration();
+  frameIndex = maxFrame();
+  clockTime = d > 0 ? seekTimeForFrame(frameIndex) : 0;
+  setPlaying(false);
+  halt();
+  updateUI();
+  seekAll(clockTime);
+}
+function startLoop() {
+  if (rafId) return;
+  rafId = requestAnimationFrame(syncLoop);
+}
+function syncLoop() {
+  rafId = 0;
+  if (!playing) return;
+  const m = masterSlot();
+  if (!m) { halt(); updateUI(); return; }
+  const d = duration();
+  const t = m.video.currentTime;
+  if (m.video.ended || (d > 0 && t >= d - 0.02)) {
+    finishPlayback();
+    return;
+  }
+  clockTime = t;
+  frameIndex = frameOf(t);
+  const tol = Math.max(1.25 / fps, 0.03);
+  const now = performance.now();
+  for (const s of readySlots()) {
+    if (s === m || !s.aligned || s.video.seeking) continue;
+    const drift = Math.abs(s.video.currentTime - t);
+    const stalled = s.video.paused || s.video.ended;
+    if (!stalled && drift <= tol) continue;
+    if (now - s.lastFix < 400) continue;
+    s.lastFix = now;
+    s.video.currentTime = clampTime(s.video, t);
+    if (s.video.paused && !s.playBlocked) {
+      s.video.play().catch(() => { s.playBlocked = true; });
+    }
+  }
+  updateUI();
+  if (playing) rafId = requestAnimationFrame(syncLoop);
+}
+async function playAll(token) {
+  const ls = readySlots();
+  if (!ls.length) { setPlaying(false); updateUI(); return; }
+  const d = duration();
+  if (d > 0 && clockTime >= Math.max(0, d - 0.5 / fps)) {
+    frameIndex = 0;
+    clockTime = 0;
+  }
+  ls.forEach(s => { s.playBlocked = false; s.video.playbackRate = currentRate; });
+  const still = await seekAll(clockTime);
+  if (!still || token !== playToken) return;
+  await Promise.all(ls.map(async s => {
+    try { await s.video.play(); }
+    catch (e) { s.playBlocked = true; }
+  }));
+  if (token !== playToken) {
+    ls.forEach(s => { try { s.video.pause(); } catch (e) {} });
+    return;
+  }
+  const any = readySlots().some(s => !s.video.paused && !s.video.ended);
+  if (!any) { setPlaying(false); updateUI(); return; }
+  setPlaying(true);
+  starting = false;
+  startLoop();
+  updateUI();
+}
+async function togglePlay() {
+  if (playing || starting) { stopPlayback(); return; }
+  starting = true;
+  const token = ++playToken;
+  try {
+    if (stepPromise) await stepPromise;
+    if (token !== playToken) return;
+    await playAll(token);
+  } finally {
+    if (token === playToken) starting = false;
+  }
+}
+function cancelSteps() {
+  stepQueue = 0;
+  stepEpoch++;
+}
+function step(frames) {
+  if (!readySlots().length) return;
+  stepQueue += frames;
+  pumpSteps();
+}
+function pumpSteps() {
+  if (stepPromise) return;
+  const epoch = stepEpoch;
+  stepPromise = doSteps(epoch).finally(() => {
+    stepPromise = null;
+    if (stepQueue !== 0) pumpSteps();
+  });
+}
+async function doSteps(epoch) {
+  if (playing) captureClock();
+  halt();
+  let index = frameOf(clockTime);
+  try {
+    while (epoch === stepEpoch && stepQueue !== 0 && readySlots().length) {
+      const delta = stepQueue;
+      stepQueue = 0;
+      index = clamp(index + delta, 0, maxFrame());
+      frameIndex = index;
+      clockTime = seekTimeForFrame(index);
+      updateUI();
+      await seekAll(clockTime);
+    }
+  } finally {
+    updateUI();
+  }
+}
+function goFrame(n) {
+  if (!readySlots().length) return;
+  cancelSteps();
+  halt();
+  frameIndex = clamp(n, 0, maxFrame());
+  clockTime = seekTimeForFrame(frameIndex);
+  updateUI();
+  seekAll(clockTime);
+}
+
+// ---- 缩放 / 平移 ----
+function viewBox() {
+  const s = readySlots()[0] || loadedSlots()[0];
+  if (!s) return { w: 1, h: 1 };
+  return {
+    w: s.video.clientWidth || s.el.clientWidth || 1,
+    h: s.video.clientHeight || s.el.clientHeight || 1
+  };
+}
+function axisClamp(pos, size) {
+  const bound = size * (1 - viewScale);
+  return clamp(pos, Math.min(0, bound), Math.max(0, bound));
+}
+function targetOneToOne() {
+  const s = readySlots()[0];
+  if (!s) return null;
+  const ew = s.video.clientWidth || s.el.clientWidth;
+  const eh = s.video.clientHeight || s.el.clientHeight;
+  const vw = s.video.videoWidth;
+  const vh = s.video.videoHeight;
+  if (!ew || !eh || !vw || !vh) return null;
+  const fit = Math.min(ew / vw, eh / vh);
+  const dpr = window.devicePixelRatio || 1;
+  if (!(fit > 0)) return null;
+  return clamp(1 / (fit * dpr), 0.05, MAX_SCALE);
+}
+function zoomLabel() {
+  const target = targetOneToOne();
+  let text = viewScale.toFixed(2) + 'x';
+  if (target && Math.abs(viewScale - target) / target < 0.03) text += ' · 1:1';
+  return text;
+}
+function applyView() {
+  const offFit = Math.abs(viewScale - 1) > 0.015;
+  const text = zoomLabel();
+  for (const s of slots) {
+    if (s.loaded && (offFit || viewPanX || viewPanY)) {
+      s.video.style.transform = `translate(${viewPanX}px, ${viewPanY}px) scale(${viewScale})`;
+    } else {
+      s.video.style.transform = '';
+    }
+    s.zoomTag.textContent = text;
+    s.el.classList.toggle('zoomed', s.loaded && offFit);
+    s.el.classList.toggle('can-pan', s.loaded && offFit);
+  }
+}
+function resetView() {
+  viewScale = 1;
+  viewPanX = 0;
+  viewPanY = 0;
+  applyView();
+}
+function zoomAt(ns, mx, my, w, h) {
+  ns = clamp(ns, 1, MAX_SCALE);
+  if (ns <= 1.001) {
+    viewScale = 1;
+    viewPanX = 0;
+    viewPanY = 0;
+  } else {
+    const cx = (mx - viewPanX) / viewScale;
+    const cy = (my - viewPanY) / viewScale;
+    viewScale = ns;
+    viewPanX = axisClamp(mx - ns * cx, w);
+    viewPanY = axisClamp(my - ns * cy, h);
+  }
+  applyView();
+}
+function contentPoint(slot, e) {
+  const rect = slot.getBoundingClientRect();
+  const style = getComputedStyle(slot);
+  const bl = parseFloat(style.borderLeftWidth) || 0;
+  const bt = parseFloat(style.borderTopWidth) || 0;
+  return {
+    x: e.clientX - rect.left - bl,
+    y: e.clientY - rect.top - bt,
+    w: slot.clientWidth || 1,
+    h: slot.clientHeight || 1
+  };
+}
+function applyOneToOne() {
+  const target = targetOneToOne();
+  if (target == null) return;
+  if (Math.abs(target - 1) < 0.02) { resetView(); return; }
+  const box = viewBox();
+  viewScale = target;
+  viewPanX = axisClamp((box.w - box.w * viewScale) / 2, box.w);
+  viewPanY = axisClamp((box.h - box.h * viewScale) / 2, box.h);
+  applyView();
+}
+
+grid.addEventListener('wheel', e => {
+  const slot = e.target.closest('.slot.loaded');
+  if (!slot) return;
+  e.preventDefault();
+  const p = contentPoint(slot, e);
+  let dy = e.deltaY;
+  if (e.deltaMode === 1) dy *= 16;
+  else if (e.deltaMode === 2) dy *= p.h;
+  zoomAt(viewScale * Math.exp(-dy * 0.0012), p.x, p.y, p.w, p.h);
+}, { passive: false });
+grid.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  if (e.target.closest('button')) return;
+  const slot = e.target.closest('.slot.loaded');
+  if (!slot) return;
+  if (Math.abs(viewScale - 1) <= 0.015) return;
+  isPanning = true;
+  panningSlot = slot;
+  panStartX = e.clientX;
+  panStartY = e.clientY;
+  panOX = viewPanX;
+  panOY = viewPanY;
+  slot.classList.add('panning');
+  e.preventDefault();
+});
+window.addEventListener('mousemove', e => {
+  if (!isPanning) return;
+  const w = panningSlot ? panningSlot.clientWidth : viewBox().w;
+  const h = panningSlot ? panningSlot.clientHeight : viewBox().h;
+  viewPanX = axisClamp(panOX + (e.clientX - panStartX), w);
+  viewPanY = axisClamp(panOY + (e.clientY - panStartY), h);
+  applyView();
+});
+window.addEventListener('mouseup', () => {
+  if (!isPanning) return;
+  isPanning = false;
+  if (panningSlot) panningSlot.classList.remove('panning');
+  panningSlot = null;
+});
+grid.addEventListener('dblclick', e => {
+  if (e.target.closest('button')) return;
+  if (!e.target.closest('.slot.loaded')) return;
+  resetView();
+});
+window.addEventListener('resize', () => {
+  if (Math.abs(viewScale - 1) <= 0.015) resetView();
+  else {
+    const b = viewBox();
+    viewPanX = axisClamp(viewPanX, b.w);
+    viewPanY = axisClamp(viewPanY, b.h);
+    applyView();
+  }
+});
+
+// ---- 声音 ----
+function applyMute(i) {
+  const s = slots[i];
+  if (!s || !s.loaded) return;
+  s.video.muted = !!s.muted;
+  s.video.volume = s.muted ? 0 : 1;
+  s.muteBtn.textContent = s.muted ? '🔇' : '🔊';
+  s.muteBtn.classList.toggle('on', !s.muted);
+}
+function toggleSlotMute(i) {
+  const s = slots[i];
+  if (!s) return;
+  s.muted = !s.muted;
+  s.playBlocked = false;
+  applyMute(i);
+  refreshMasterMuteLabel();
+}
+function toggleMasterMute() {
+  const ls = loadedSlots();
+  if (!ls.length) return;
+  const willMute = ls.some(s => !s.muted);
+  ls.forEach(s => { s.muted = willMute; s.playBlocked = false; });
+  ls.forEach(s => applyMute(slots.indexOf(s)));
+  refreshMasterMuteLabel();
+}
+function refreshMasterMuteLabel() {
+  const anyAudible = loadedSlots().some(s => !s.muted);
+  masterMuteBtn.textContent = anyAudible ? '🔇 全部静音' : '🔊 全部开声';
+}
+
+// ---- 截图：导出各窗口当前可见的视频像素 ----
+function visibleVideoRect(s) {
+  const video = s.video;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const ew = video.clientWidth || s.el.clientWidth;
+  const eh = video.clientHeight || s.el.clientHeight;
+  if (!vw || !vh || !ew || !eh) return null;
+  const fit = Math.min(ew / vw, eh / vh);
+  if (!(fit > 0)) return null;
+  const dw = vw * fit;
+  const dh = vh * fit;
+  const ox = (ew - dw) / 2;
+  const oy = (eh - dh) / 2;
+  const ex0 = (0 - viewPanX) / viewScale;
+  const ey0 = (0 - viewPanY) / viewScale;
+  const ex1 = (ew - viewPanX) / viewScale;
+  const ey1 = (eh - viewPanY) / viewScale;
+  let vx0 = clamp((ex0 - ox) / fit, 0, vw);
+  let vy0 = clamp((ey0 - oy) / fit, 0, vh);
+  let vx1 = clamp((ex1 - ox) / fit, 0, vw);
+  let vy1 = clamp((ey1 - oy) / fit, 0, vh);
+  const sx = Math.floor(vx0);
+  const sy = Math.floor(vy0);
+  const ex = Math.min(vw, Math.ceil(vx1));
+  const ey = Math.min(vh, Math.ceil(vy1));
+  if (ex - sx < 1 || ey - sy < 1) return null;
+  return { sx, sy, sw: ex - sx, sh: ey - sy };
+}
+function clipText(ctx, text, maxWidth) {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  const ell = '…';
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ctx.measureText(text.slice(0, mid) + ell).width <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return (lo > 0 ? text.slice(0, lo) : '') + ell;
+}
+function fileStamp() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+}
+async function exportScreenshot() {
+  if (exporting || !readySlots().length) return;
+  exporting = true;
+  shotBtn.disabled = true;
+  const prevLabel = shotBtn.textContent;
+  shotBtn.textContent = '导出中…';
+  try {
+    if (stepPromise) await stepPromise;
+    await settleSeeks();
+    const crops = slots.map(s => (s.loaded && s.ready) ? visibleVideoRect(s) : null);
+    let maxW = 0, maxH = 0;
+    crops.forEach(c => { if (c) { maxW = Math.max(maxW, c.sw); maxH = Math.max(maxH, c.sh); } });
+    if (maxW < 1 || maxH < 1) return;
+    const { cols, rows } = gridShape(slots.length);
+    const gap = 8, labelH = 28, MAX_W = 7680, MAX_H = 4320;
+    const fitOf = (note) => {
+      const extra = note ? 22 : 0;
+      const wFit = (MAX_W - (cols + 1) * gap) / (cols * maxW);
+      const hFit = (MAX_H - extra - rows * labelH - (rows + 1) * gap) / (rows * maxH);
+      const v = Math.min(1, wFit, hFit);
+      return Number.isFinite(v) && v > 0 ? v : 1;
+    };
+    let fit = fitOf(false);
+    if (fit < 0.999) fit = fitOf(true);
+    const cellW = Math.max(1, Math.round(maxW * fit));
+    const cellH = Math.max(1, Math.round(maxH * fit));
+    const noteH = fit < 0.999 ? 22 : 0;
+    const canvasW = cols * cellW + (cols + 1) * gap;
+    const canvasH = rows * (cellH + labelH) + (rows + 1) * gap + noteH;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#14161a';
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    const partial = viewScale > 1.015;
+    for (let idx = 0; idx < slots.length; idx++) {
+      const s = slots[idx];
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = gap + col * (cellW + gap);
+      const y = gap + row * (cellH + labelH + gap);
+      ctx.fillStyle = '#000';
+      ctx.fillRect(x, y, cellW, cellH);
+      const crop = crops[idx];
+      if (crop && s.video.readyState >= 2) {
+        const dw = Math.max(1, Math.round(crop.sw * fit));
+        const dh = Math.max(1, Math.round(crop.sh * fit));
+        const dx = x + (cellW - dw) / 2;
+        const dy = y + (cellH - dh) / 2;
+        ctx.imageSmoothingEnabled = dw < crop.sw - 1 || dh < crop.sh - 1;
+        ctx.imageSmoothingQuality = 'high';
+        try { ctx.drawImage(s.video, crop.sx, crop.sy, crop.sw, crop.sh, dx, dy, dw, dh); }
+        catch (e) {}
+      } else {
+        ctx.fillStyle = '#6b7280';
+        ctx.font = '16px "Segoe UI", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(s.loaded ? '读取中…' : '空窗口', x + cellW / 2, y + cellH / 2);
+        ctx.textAlign = 'left';
+      }
+      const name = s.loaded ? (s.nameEl.textContent || `窗口 ${idx + 1}`) : `窗口 ${idx + 1}`;
+      let tc = '空窗口';
+      if (s.loaded && s.ready) {
+        const f = frameOf(s.video.currentTime);
+        tc = `帧 ${f} · ${s.video.currentTime.toFixed(3)}s` + (partial ? ' · 局部' : '');
+      } else if (s.loaded) tc = '读取中…';
+      ctx.font = '14px "Segoe UI", "Microsoft YaHei", sans-serif';
+      const tcW = ctx.measureText(tc).width;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#cfcfcf';
+      ctx.fillText(clipText(ctx, name, Math.max(24, cellW - tcW - 16)), x + 4, y + cellH + 18);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#9aa0a8';
+      ctx.fillText(tc, x + cellW - 4, y + cellH + 18);
+      ctx.textAlign = 'left';
+    }
+    if (noteH) {
+      ctx.fillStyle = '#9aa0a8';
+      ctx.font = '13px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`原图像素较大，已按 ${Math.round(fit * 100)}% 缩小后拼图`, canvasW / 2, canvasH - 7);
+    }
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `视频对比_${slots.length}窗_${fileStamp()}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } finally {
+    exporting = false;
+    shotBtn.textContent = prevLabel;
+    updateUI();
+  }
+}
+
+// ---- 帧率 ----
+function snapFps(measured) {
+  if (!(measured > 0)) return null;
+  let best = null, bestD = 0.2;
+  for (const n of NAMED_FPS) {
+    const d = Math.abs(measured - n);
+    if (d < bestD) { best = n; bestD = d; }
+  }
+  if (best != null) return best;
+  const r = Math.round(measured);
+  if (r >= 1 && r <= 240 && Math.abs(measured - r) < 0.35) return r;
+  return null;
+}
+function maybeAdoptFps(s, value) {
+  if (fpsManual) return;
+  const idx = slots.indexOf(s);
+  if (idx < 0) return;
+  if (fpsLocked && idx >= fpsSourceIndex) return;
+  fpsSourceIndex = idx;
+  fpsLocked = true;
+  fps = value;
+  fpsInput.value = formatFps(fps);
+  updateUI();
+}
+function detectFps(s) {
+  cancelFps(s);
+  if (typeof s.video.requestVideoFrameCallback !== 'function') return;
+  s.fpsStop = false;
+  const samples = [];
+  let lastT = null, lastF = null;
+  const onFrame = (now, meta) => {
+    if (s.fpsStop) return;
+    if (!playing) {
+      lastT = null;
+      lastF = null;
+      s.fpsHandle = null;
+      return;
+    }
+    if (s.video.seeking) {
+      lastT = null;
+      lastF = null;
+    } else if (lastT == null || meta.presentedFrames < lastF || meta.mediaTime < lastT) {
+      lastT = meta.mediaTime;
+      lastF = meta.presentedFrames;
+    } else {
+      const dT = meta.mediaTime - lastT;
+      const dF = meta.presentedFrames - lastF;
+      lastT = meta.mediaTime;
+      lastF = meta.presentedFrames;
+      if (dT >= 0.004 && dT <= 0.12 && dF >= 1 && dF <= 6) {
+        samples.push(dF / dT);
+        if (samples.length >= 8) {
+          const med = median(samples);
+          const snapped = snapFps(med);
+          if (snapped || samples.length >= 16) {
+            s.detectedFps = snapped || Math.round(med * 1000) / 1000;
+            updateMeta(s);
+            if (snapped) maybeAdoptFps(s, snapped);
+            s.fpsStop = true;
+            s.fpsHandle = null;
+            return;
+          }
+        }
+      }
+    }
+    if (!s.fpsStop) s.fpsHandle = s.video.requestVideoFrameCallback(onFrame);
+  };
+  s.fpsHandle = s.video.requestVideoFrameCallback(onFrame);
+}
+
+// ---- 控件 ----
+seek.addEventListener('input', () => {
+  if (settingSeek) return;
+  if (!readySlots().length) return;
+  cancelSteps();
+  scrubbing = true;
+  halt();
+  const d = duration();
+  clockTime = clamp(parseFloat(seek.value) || 0, 0, d || 0);
+  frameIndex = frameOf(clockTime);
+  updateUI();
+  clearTimeout(scrubTimer);
+  scrubTimer = setTimeout(() => { seekAll(clockTime); }, 60);
+});
+seek.addEventListener('change', () => {
+  if (settingSeek) return;
+  clearTimeout(scrubTimer);
+  scrubbing = false;
+  if (!readySlots().length) { updateUI(); return; }
+  cancelSteps();
+  frameIndex = clamp(frameOf(parseFloat(seek.value) || 0), 0, maxFrame());
+  clockTime = seekTimeForFrame(frameIndex);
+  updateUI();
+  seekAll(clockTime);
+});
+playBtn.addEventListener('click', togglePlay);
+nextBtn.addEventListener('click', () => step(1));
+prevBtn.addEventListener('click', () => step(-1));
+masterMuteBtn.addEventListener('click', toggleMasterMute);
+oneBtn.addEventListener('click', applyOneToOne);
+shotBtn.addEventListener('click', exportScreenshot);
+countSel.addEventListener('change', () => setSlotCount(parseInt(countSel.value, 10)));
+speedSel.addEventListener('change', () => {
+  currentRate = parseFloat(speedSel.value) || 1;
+  loadedSlots().forEach(s => { s.video.playbackRate = currentRate; });
+});
+fpsInput.addEventListener('change', () => {
+  const v = parseFloat(fpsInput.value);
+  fps = clamp(Number.isFinite(v) ? v : fps, 1, 240);
+  fpsInput.value = formatFps(fps);
+  fpsManual = true;
+  if (!playing && !scrubbing) frameIndex = clamp(frameOf(clockTime), 0, maxFrame());
+  updateUI();
+});
+
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  switch (e.code) {
+    case 'Space': e.preventDefault(); togglePlay(); break;
+    case 'ArrowRight': e.preventDefault(); step(1); break;
+    case 'ArrowLeft': e.preventDefault(); step(-1); break;
+    case 'ArrowUp': e.preventDefault(); step(10); break;
+    case 'ArrowDown': e.preventDefault(); step(-10); break;
+    case 'Home': e.preventDefault(); goFrame(0); break;
+    case 'End': e.preventDefault(); goFrame(maxFrame()); break;
+    case 'KeyM': e.preventDefault(); toggleMasterMute(); break;
+    case 'KeyS': e.preventDefault(); exportScreenshot(); break;
+    case 'KeyR': e.preventDefault(); resetView(); break;
+    case 'Digit1':
+    case 'Numpad1': e.preventDefault(); applyOneToOne(); break;
+  }
+});
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => e.preventDefault());
+
+createSlot(0);
+createSlot(1);
+createSlot(2);
+createSlot(3);
+applyGridLayout();
+refreshMasterMuteLabel();
+updateUI();
+applyView();
+</script>
+</body>
+</html>
